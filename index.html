@@ -1,0 +1,214 @@
+<!DOCTYPE html> 
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Agenda da Barbearia</title>
+<style>
+  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin:0; padding:20px; background: linear-gradient(135deg, #3a1c71, #d76d77, #ffaf7b); display:flex; justify-content:center; align-items:flex-start; }
+  .container { background:#fff; border-radius:20px; box-shadow:0 8px 20px rgba(0,0,0,0.3); padding:20px; max-width:800px; width:100%; }
+  h1 { text-align:center; margin-bottom:15px; font-size:28px; color:#3a1c71; }
+
+  /* Calendário */
+  .calendar-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; }
+  .calendar-header button { padding:5px 10px; border:none; border-radius:5px; cursor:pointer; background:#5a189a; color:#fff; }
+  .calendar { display:grid; grid-template-columns:repeat(7,1fr); gap:5px; }
+  .day { padding:10px; text-align:center; border-radius:8px; cursor:pointer; background:#eee; transition:0.2s; font-weight:500; }
+  
+  /* Dias disponíveis (vivos) */
+  .day:not(.disabled) { background:#fdfdfd; color:#222; box-shadow:0 2px 5px rgba(0,0,0,0.1); }
+  .day:hover:not(.disabled) { background:#5a189a; color:#fff; transform:scale(1.05); }
+
+  /* Dia selecionado */
+  .day.selected { background:#5a189a; color:#fff; font-weight:bold; }
+
+  /* Dias indisponíveis (apagados/translúcidos) */
+  .day.disabled { background:#ccc; color:#777; opacity:0.5; cursor:not-allowed; }
+
+  /* Grade horários */
+  .times-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(100px,1fr)); gap:10px; margin-top:10px; }
+  .time-btn { border:none; border-radius:10px; padding:10px; font-size:14px; cursor:pointer; transition:transform 0.2s, background 0.2s; color:#fff; }
+  .time-btn:hover:not(.occupied) { transform:scale(1.05); }
+  .time-btn.morning { background:#5a189a; }
+  .time-btn.morning:hover { background:#7b2cbf; }
+  .time-btn.afternoon { background:#ff7b00; }
+  .time-btn.afternoon:hover { background:#ff9b3c; }
+  .time-btn.occupied { background:#999 !important; cursor:not-allowed; }
+
+  /* Pop-up */
+  .form-popup { position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.6); display:none; justify-content:center; align-items:center; }
+  .form-content { background:#fff; padding:20px; border-radius:10px; width:300px; text-align:center; position:relative; }
+  input, button { margin-top:10px; padding:10px; width:100%; border-radius:8px; border:1px solid #ccc; }
+  .save-btn { background:#5a189a; color:#fff; border:none; cursor:pointer; }
+  .save-btn:hover { background:#7b2cbf; }
+  #delete-btn { background:red; color:white; border:none; cursor:pointer; }
+  #delete-btn:hover { background:darkred; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>💈 Agenda da Barbearia 💈</h1>
+
+  <div class="calendar-header">
+    <button id="prev-month">&lt;</button>
+    <span id="month-year"></span>
+    <button id="next-month">&gt;</button>
+  </div>
+
+  <div id="calendar" class="calendar"></div>
+  <div id="agenda"></div>
+</div>
+
+<div class="form-popup" id="popup">
+  <div class="form-content">
+    <h3>Agendar horário</h3>
+    <p id="selected-time"></p>
+    <input type="text" id="client-name" placeholder="Nome do cliente">
+    <button class="save-btn" id="save-btn">Salvar</button>
+    <button id="delete-btn">Excluir</button>
+    <button onclick="closePopup()">Cancelar</button>
+  </div>
+</div>
+
+<script>
+const calendarDiv = document.getElementById('calendar');
+const agendaDiv = document.getElementById('agenda');
+const popup = document.getElementById('popup');
+const selectedTimeEl = document.getElementById('selected-time');
+const clientNameInput = document.getElementById('client-name');
+const saveBtn = document.getElementById('save-btn');
+const deleteBtn = document.getElementById('delete-btn');
+const monthYearSpan = document.getElementById('month-year');
+const prevMonthBtn = document.getElementById('prev-month');
+const nextMonthBtn = document.getElementById('next-month');
+
+let db, selectedDate, selectedTime;
+let currentDate = new Date();
+let displayMonth = currentDate.getMonth();
+let displayYear = currentDate.getFullYear();
+
+// IndexedDB
+const request = indexedDB.open('barbeariaAgendaDB',1);
+request.onupgradeneeded = e => { db = e.target.result; const store = db.createObjectStore('agendamentos',{keyPath:'id',autoIncrement:true}); store.createIndex('date','date',{unique:false}); };
+request.onsuccess = e => db = e.target.result;
+
+// Horários
+function generateTimes(){
+  const times = [];
+  for(let h=9; h<14; h++){ times.push({time:`${String(h).padStart(2,'0')}:00`, period:'morning'}); times.push({time:`${String(h).padStart(2,'0')}:30`, period:'morning'});}
+  times.push({time:'14:00', period:'morning'});
+  for(let h=16; h<19; h++){ times.push({time:`${h}:00`, period:'afternoon'}); times.push({time:`${h}:30`, period:'afternoon'});}
+  times.push({time:'19:00', period:'afternoon'});
+  return times;
+}
+
+// Calendário
+function generateCalendar(){
+  calendarDiv.innerHTML='';
+  const monthName = new Date(displayYear, displayMonth).toLocaleDateString('pt-BR',{month:'long'});
+  monthYearSpan.textContent = `${monthName.charAt(0).toUpperCase() + monthName.slice(1)} ${displayYear}`;
+
+  const firstDay = new Date(displayYear, displayMonth,1).getDay();
+  const daysInMonth = new Date(displayYear, displayMonth+1,0).getDate();
+  const today = new Date();
+
+  for(let i=0;i<firstDay;i++){ const emptyDiv = document.createElement('div'); calendarDiv.appendChild(emptyDiv); }
+  for(let day=1; day<=daysInMonth; day++){
+    const dayDiv = document.createElement('div');
+    dayDiv.textContent = day;
+    dayDiv.className='day';
+    const dayStr = `${displayYear}-${String(displayMonth+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+    const checkDate = new Date(displayYear, displayMonth, day);
+
+    if(checkDate < new Date(today.getFullYear(), today.getMonth(), today.getDate())){
+      dayDiv.classList.add('disabled');
+    } else {
+      dayDiv.onclick = () => {
+        document.querySelectorAll('.day').forEach(d=>d.classList.remove('selected'));
+        dayDiv.classList.add('selected');
+        selectedDate=dayStr;
+        loadAgenda();
+      };
+    }
+    calendarDiv.appendChild(dayDiv);
+  }
+}
+
+prevMonthBtn.onclick = () => { displayMonth--; if(displayMonth<0){ displayMonth=11; displayYear--; } generateCalendar(); };
+nextMonthBtn.onclick = () => { displayMonth++; if(displayMonth>11){ displayMonth=0; displayYear++; } generateCalendar(); };
+
+// Carregar horários
+function loadAgenda(){
+  agendaDiv.innerHTML='';
+  if(!selectedDate) return;
+  const section=document.createElement('div');
+  section.className='day-section';
+  section.innerHTML=`<div class="day-title">${new Date(selectedDate).toLocaleDateString('pt-BR',{weekday:'long',day:'2-digit',month:'2-digit',year:'numeric'})}</div>`;
+  const grid = document.createElement('div'); grid.className='times-grid';
+
+  const tx=db.transaction('agendamentos','readonly');
+  const store=tx.objectStore('agendamentos');
+  const index=store.index('date');
+  const req=index.getAll(selectedDate);
+
+  req.onsuccess=()=>{
+    const agendados=req.result;
+    const times=generateTimes();
+    times.forEach(t=>{
+      const btn=document.createElement('button');
+      btn.className=`time-btn ${t.period}`;
+      btn.textContent=t.time;
+      const ag=agendados.find(a=>a.time===t.time);
+      if(ag){
+        btn.textContent=`${t.time} - ${ag.name}`;
+        btn.classList.add('occupied');
+        btn.onclick=()=>{
+          selectedTime=t.time;
+          clientNameInput.value=ag.name;
+          popup.style.display='flex';
+        };
+      } else {
+        btn.onclick=()=>{
+          selectedTime=t.time;
+          clientNameInput.value='';
+          popup.style.display='flex';
+        };
+      }
+      grid.appendChild(btn);
+    });
+    section.appendChild(grid);
+    agendaDiv.appendChild(section);
+  };
+}
+
+function closePopup(){ popup.style.display='none'; }
+
+saveBtn.onclick=()=>{
+  const name = clientNameInput.value.trim();
+  if(!name) return alert('Digite o nome do cliente!');
+  const tx = db.transaction('agendamentos','readwrite');
+  const store = tx.objectStore('agendamentos');
+  const index = store.index('date');
+  const reqGet = index.getAll(selectedDate);
+  reqGet.onsuccess=()=>{
+    const existing=reqGet.result.find(r=>r.time===selectedTime);
+    if(existing){ existing.name=name; store.put(existing); } else { store.add({date:selectedDate,time:selectedTime,name}); }
+    closePopup();
+    loadAgenda();
+  };
+};
+
+deleteBtn.onclick=()=>{
+  const tx=db.transaction('agendamentos','readwrite');
+  const store=tx.objectStore('agendamentos');
+  const index=store.index('date');
+  const reqGet=index.getAll(selectedDate);
+  reqGet.onsuccess=()=>{
+    const existing=reqGet.result.find(r=>r.time===selectedTime);
+    if(existing){ store.delete(existing.id); closePopup(); loadAgenda(); }
+  };
+};
+
+generateCalendar();
+</script>
+</body>
+</html>
